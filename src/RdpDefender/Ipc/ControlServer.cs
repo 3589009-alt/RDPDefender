@@ -177,6 +177,18 @@ public sealed class ControlServer : IDisposable
                 case "ping":
                     return ControlResponse.Success(new { pong = true, version = GuardPaths.Version });
 
+                case "marksuccessful":
+                {
+                    if (string.IsNullOrWhiteSpace(request.Ip))
+                        return ControlResponse.Failure("Не указан IP-адрес.");
+                    var ok = _engine.MarkSuccessful(
+                        request.Ip,
+                        request.Reason ?? "Перенесён в успешные вручную");
+                    return ok
+                        ? ControlResponse.Success(_engine.GetStatus(50))
+                        : ControlResponse.Failure("IP в постоянном чёрном списке или имеет неверный формат.");
+                }
+
                 case "clearhistory":
                     _engine.ClearHistory(request.Reason ?? "Очистка списков");
                     return ControlResponse.Success(_engine.GetStatus(50));

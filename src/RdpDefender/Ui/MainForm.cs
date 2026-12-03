@@ -62,6 +62,7 @@ public sealed partial class MainForm : Form
     private Label _successInfo = null!;
     private string _successSignature = "";
     private AccentButton _btnUnblock = null!;
+    private AccentButton _btnToSuccess = null!;
 
     private DarkScrollPanel _settingsScroll = null!;
     private TableLayoutPanel _settingsStack = null!;
@@ -433,11 +434,15 @@ public sealed partial class MainForm : Form
         _btnUnblock = new AccentButton { Text = "Разблокировать", Kind = AccentKind.Secondary, Width = 172, Height = 34, Margin = new Padding(0, 0, 10, 0), Enabled = false };
         _btnUnblock.Click += UnblockSelected;
 
+        _btnToSuccess = new AccentButton { Text = "В Успешные", Kind = AccentKind.Ghost, Width = 142, Height = 34, Margin = new Padding(0, 0, 10, 0), Enabled = false };
+        _btnToSuccess.Click += MoveSelectedToSuccessful;
+
         var unblockAll = new AccentButton { Text = "Снять все", Kind = AccentKind.Ghost, Width = 126, Height = 34, Margin = new Padding(0, 0, 8, 0) };
         unblockAll.Click += UnblockAll;
 
         left.Controls.Add(refresh);
         left.Controls.Add(_btnUnblock);
+        left.Controls.Add(_btnToSuccess);
         left.Controls.Add(unblockAll);
 
         var right = new FlowLayoutPanel
@@ -468,7 +473,9 @@ public sealed partial class MainForm : Form
         _blocksGrid.Scroll += (_, _) => EnrichVisibleCountries(_blocksGrid);
         _blocksGrid.SelectionChanged += (_, _) =>
         {
-            _btnUnblock.Enabled = _blocksGrid.SelectedRows.Count > 0;
+            var hasSelection = _blocksGrid.SelectedRows.Count > 0;
+            _btnUnblock.Enabled = hasSelection;
+            _btnToSuccess.Enabled = hasSelection;
             ShowSelectedBlockDetails();
         };
         _blocksGrid.EmptyText = "Активных блокировок нет\r\nПод защитой всё спокойно";

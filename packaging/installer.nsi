@@ -10,8 +10,8 @@ XPStyle on
 !include "x64.nsh"
 
 !define PRODUCT_NAME "RDP Defender"
-!define PRODUCT_VERSION "1.3.7"
-!define PRODUCT_VERSION4 "1.3.7.0"
+!define PRODUCT_VERSION "1.3.8"
+!define PRODUCT_VERSION4 "1.3.8.0"
 !define PRODUCT_PUBLISHER "RDP Defender"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RDPDefender"
 !define SERVICE_NAME "RDPDefender"
@@ -110,6 +110,13 @@ Section "RDP Defender" SecMain
   SetRegView 64
 
   Call StopOldService
+
+  DetailPrint "Включение аудита успешных входов (Logon Success)…"
+  nsExec::ExecToLog '"$SYSDIR\auditpol.exe" /set /subcategory:"{0CCE9215-69AE-11D9-BED3-505054503030}" /success:enable'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Не удалось включить аудит успешных входов (код $0). Проверьте групповые политики."
+  ${EndIf}
 
   ; Обновляем файлы поверх старой установки, данные в ProgramData не трогаем.
   RMDir /r "$INSTDIR"

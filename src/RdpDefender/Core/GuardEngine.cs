@@ -32,6 +32,7 @@ public sealed class GuardEngine : IDisposable
     private readonly Queue<FailedAttemptView> _recentAttempts = new();
     private readonly Dictionary<string, BlockedIp> _blocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTime> _trustedRdp = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _lastSuccessAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly IRdp261Monitor _rdp261Monitor;
     private readonly IRdpGatewayMonitor _gatewayMonitor;
     private readonly Dictionary<string, DateTime> _whitelistLog = new(StringComparer.OrdinalIgnoreCase);
@@ -68,6 +69,7 @@ public sealed class GuardEngine : IDisposable
         _gatewayMonitor = gatewayMonitor ?? new RdpGatewayMonitor(logger);
 
         _source.FailedLogon += OnFailedLogon;
+        _source.LogonSucceeded += OnLogonSucceeded;
         _rdp261Monitor.ConnectionObserved += OnRdp261Observed;
         _rdp261Monitor.SourceObserved += OnRdp261SourceObserved;
         _rdp261Monitor.Authenticated += OnRdp1149Authenticated;
@@ -341,6 +343,63 @@ public sealed class GuardEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Вручную переносит IP из блокировок в успешные. Постоянный чёрный список
+    /// имеет приоритет, поэтому такой IP перенести нельзя.
+    /// </summary>
+    public bool MarkSuccessful(string ip, string reason)
+    {
+        lock (_sync)
+        {
+            if (!IpMatcher.TryParseAddress(ip, out var address) || address is null)
+                return false;
+
+            address = IpMatcher.Normalize(address);
+            var normalized = address.ToString();
+
+            if (IpMatcher.IsMatch(address, _config.PermanentBlocklist, out _))
+                return false;
+
+            if (_blocks.TryGetValue(normalized, out var block))
+                RemoveBlockLocked(block, reason);
+
+            var now = DateTime.UtcNow;
+            var successful = _state.SuccessfulLogons.FirstOrDefault(s =>
+                string.Equals(s.Ip, normalized, StringComparison.OrdinalIgnoreCase));
+            if (successful is null)
+            {
+                successful = new SuccessfulLogon
+                {
+                    Ip = normalized,
+                    FirstSuccessUtc = now,
+                    LastSuccessUtc = now,
+                    Count = 1,
+                    Source = "Вручную"
+                };
+                _state.SuccessfulLogons.Add(successful);
+            }
+            else
+            {
+                successful.LastSuccessUtc = now;
+                successful.Source = "Вручную";
+                if (successful.Count < 1) successful.Count = 1;
+            }
+
+            _lastSuccessAt[normalized] = now;
+            if (_config.WhitelistSuccessfulLogins)
+                _trustedRdp[normalized] = now.AddHours(1);
+
+            _tracker.Reset(normalized);
+            _rdp261Tracker.Reset(normalized);
+            _rdp261Sources.Remove(normalized);
+            _state.OffenseCounts.Remove(normalized);
+            _stateDirty = true;
+            SaveStateLocked();
+            _logger.Info($"IP {normalized} перенесён в успешные вручную ({reason}).", normalized);
+            return true;
+        }
+    }
+
     public void ClearHistory(string reason = "Очистка списков")
     {
         lock (_sync)
@@ -359,6 +418,7 @@ public sealed class GuardEngine : IDisposable
             _rdp261Times.Clear();
             _rdp261Sources.Clear();
             _trustedRdp.Clear();
+            _lastSuccessAt.Clear();
             _whitelistLog.Clear();
             _logger.Journal.Clear();
             _stateDirty = true;
@@ -752,7 +812,7 @@ public sealed class GuardEngine : IDisposable
                 var ip = IpMatcher.Normalize(parsed).ToString();
                 if (!e.Failed)
                 {
-                    HandleSuccessfulLoginLocked(ip, "HTTP-шлюз", e.UserName, e.Resource);
+                    HandleSuccessfulLoginLocked(ip, "HTTP-шлюз", e.UserName, e.Resource, e.TimeUtc);
                     return;
                 }
 
@@ -829,7 +889,7 @@ public sealed class GuardEngine : IDisposable
                 if (!IPAddress.TryParse(ip, out var parsed) || parsed is null) return;
 
                 var normalized = IpMatcher.Normalize(parsed).ToString();
-                HandleSuccessfulLoginLocked(normalized, "RDP 1149");
+                HandleSuccessfulLoginLocked(normalized, "RDP 1149", eventTime: DateTime.UtcNow);
             }
         }
         catch (Exception ex)
@@ -838,7 +898,37 @@ public sealed class GuardEngine : IDisposable
         }
     }
 
-    private void HandleSuccessfulLoginLocked(string normalized, string source, string userName = "", string workstation = "")
+    private void OnLogonSucceeded(object? sender, SuccessfulLogonEvent e)
+    {
+        try
+        {
+            lock (_sync)
+            {
+                if (!_started) return;
+                if (!IpMatcher.TryParseAddress(e.Ip, out var address) || address is null) return;
+                if (IpMatcher.IsLoopback(address)) return;
+
+                var normalized = IpMatcher.Normalize(address).ToString();
+                HandleSuccessfulLoginLocked(
+                    normalized,
+                    "Security 4624",
+                    e.UserName,
+                    e.Workstation,
+                    e.TimeUtc == default ? DateTime.UtcNow : e.TimeUtc);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Ошибка обработки успешного входа 4624: " + ex.Message);
+        }
+    }
+
+    private void HandleSuccessfulLoginLocked(
+        string normalized,
+        string source,
+        string userName = "",
+        string workstation = "",
+        DateTime? eventTime = null)
     {
         if (!IPAddress.TryParse(normalized, out var address) || address is null)
             return;
@@ -856,7 +946,10 @@ public sealed class GuardEngine : IDisposable
             return;
         }
 
-        var now = DateTime.UtcNow;
+        var now = eventTime ?? DateTime.UtcNow;
+        var duplicate = _lastSuccessAt.TryGetValue(normalized, out var previous) &&
+                        Math.Abs((now - previous).TotalSeconds) < 15;
+
         var successful = _state.SuccessfulLogons.FirstOrDefault(s =>
             string.Equals(s.Ip, normalized, StringComparison.OrdinalIgnoreCase));
         if (successful is null)
@@ -875,12 +968,14 @@ public sealed class GuardEngine : IDisposable
         }
         else
         {
-            successful.LastSuccessUtc = now;
-            successful.Count++;
+            if (now > successful.LastSuccessUtc) successful.LastSuccessUtc = now;
+            if (!duplicate) successful.Count++;
             successful.Source = source;
             if (!string.IsNullOrWhiteSpace(userName)) successful.UserName = userName;
             if (!string.IsNullOrWhiteSpace(workstation)) successful.Workstation = workstation;
         }
+
+        _lastSuccessAt[normalized] = successful.LastSuccessUtc;
 
         _tracker.Reset(normalized);
         _rdp261Tracker.Reset(normalized);
@@ -1245,6 +1340,7 @@ public sealed class GuardEngine : IDisposable
 
         try { Stop(); } catch { }
         try { _source.FailedLogon -= OnFailedLogon; } catch { }
+        try { _source.LogonSucceeded -= OnLogonSucceeded; } catch { }
         try { _rdp261Monitor.ConnectionObserved -= OnRdp261Observed; } catch { }
         try { _rdp261Monitor.SourceObserved -= OnRdp261SourceObserved; } catch { }
         try { _rdp261Monitor.Authenticated -= OnRdp1149Authenticated; } catch { }

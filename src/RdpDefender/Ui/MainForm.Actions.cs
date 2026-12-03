@@ -58,6 +58,46 @@ public sealed partial class MainForm
         }
     }
 
+    private async void MoveSelectedToSuccessful(object? sender, EventArgs e)
+    {
+        var selected = SelectedBlocked();
+        if (selected.Count == 0)
+        {
+            UiDialog.Info(this, "В успешные", "Выберите адрес в таблице.");
+            return;
+        }
+
+        var protection = _status?.Config.WhitelistSuccessfulLogins == true;
+        var message = $"Перенести {selected.Count} адрес(ов) из блокировок в успешные?\n\n" +
+                      "Блокировка будет снята, IP попадёт в бессрочный список успешных.";
+        if (!protection)
+            message += "\n\nВнимание: защита успешных подключений в настройках отключена — " +
+                       "IP сможет быть заблокирован снова.";
+
+        if (!UiDialog.Confirm(this, "В успешные", message))
+            return;
+
+        var failures = 0;
+        foreach (var block in selected)
+        {
+            var ok = await SendCommandAsync(new ControlRequest
+            {
+                Cmd = "marksuccessful",
+                Ip = block.Ip,
+                Reason = "Перенесён в успешные вручную"
+            }, showError: false);
+
+            if (!ok) failures++;
+        }
+
+        await PollAsync();
+
+        if (failures > 0)
+            UiDialog.Error(this, "В успешные",
+                $"Не удалось перенести {failures} адрес(ов). " +
+                "Возможно, IP находится в постоянном чёрном списке.");
+    }
+
     private async void BlockIp(object? sender, EventArgs e)
     {
         using var dialog = new BlockIpDialog();

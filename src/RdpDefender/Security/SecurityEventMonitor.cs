@@ -4,13 +4,13 @@ using RdpDefender.Infrastructure;
 namespace RdpDefender.Security;
 
 /// <summary>
-/// Подписка на журнал Security (событие 4625) с автоматическим перезапуском
-/// при временной недоступности журнала и добором событий за последние минуты.
+/// Подписка на журнал Security (4625 — неудачный вход, 4624 Type 10 — успешный
+/// RDP-вход) с автоматическим перезапуском и добором событий за последние минуты.
 /// </summary>
 public sealed class SecurityEventMonitor : ISecurityEventSource
 {
     private const string LogName = "Security";
-    private const string EventQuery = "*[System[(EventID=4625)]]";
+    private const string EventQuery = "*[System[(EventID=4624 or EventID=4625)]]";
 
     private readonly Logger _logger;
     private readonly object _sync = new();
@@ -27,8 +27,9 @@ public sealed class SecurityEventMonitor : ISecurityEventSource
     private int _startAttempts;
 
     public event EventHandler<FailedLogonEvent>? FailedLogon;
+    public event EventHandler<SuccessfulLogonEvent>? LogonSucceeded;
 
-    public string Name => "Журнал Security · событие 4625";
+    public string Name => "Журнал Security · события 4624/4625";
 
     /// <summary>Насколько глубоко добирать события при старте (в пределах окна наблюдения).</summary>
     public TimeSpan BackfillWindow { get; set; } = TimeSpan.FromMinutes(15);
@@ -96,7 +97,7 @@ public sealed class SecurityEventMonitor : ISecurityEventSource
             _lastError = null;
             _startAttempts = 0;
             _retryTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            _logger.Info("Мониторинг журнала Security запущен (неудачные входы, событие 4625).");
+            _logger.Info("Мониторинг журнала Security запущен (4625: неудачные, 4624 Type 10: успешные входы).");
 
             try
             {
@@ -134,7 +135,7 @@ public sealed class SecurityEventMonitor : ISecurityEventSource
 
         var since = DateTime.UtcNow - BackfillWindow;
         var queryText =
-            "*[System[(EventID=4625) and " +
+            "*[System[(EventID=4624 or EventID=4625) and " +
             $"TimeCreated[@SystemTime >= '{since:yyyy-MM-ddTHH:mm:ss.fffZ}']]]";
 
         using var reader = new EventLogReader(new EventLogQuery(LogName, PathType.LogName, queryText));
@@ -153,12 +154,12 @@ public sealed class SecurityEventMonitor : ISecurityEventSource
             using (item)
             {
                 try { Process(item); }
-                catch (Exception ex) { _logger.Warn($"Пропущено событие 4625 при загрузке: {ex.Message}"); }
+                catch (Exception ex) { _logger.Warn($"Пропущено событие 4624/4625 при загрузке: {ex.Message}"); }
             }
         }
 
         if (records.Count > 0)
-            _logger.Info($"Загружено событий 4625 за последние {BackfillWindow.TotalMinutes:0} мин: {records.Count}.");
+            _logger.Info($"Загружено событий 4624/4625 за последние {BackfillWindow.TotalMinutes:0} мин: {records.Count}.");
     }
 
     private void OnEventRecordWritten(object? sender, EventRecordWrittenEventArgs e)
@@ -200,20 +201,38 @@ public sealed class SecurityEventMonitor : ISecurityEventSource
             }
         }
 
-        var parsed = EventXmlParser.Parse(
-            record.ToXml(),
-            record.TimeCreated?.ToUniversalTime(),
-            recordId);
+        var eventId = record.Id;
+        var time = record.TimeCreated?.ToUniversalTime();
 
-        if (parsed is null) return;
-
-        try
+        if (eventId == 4625)
         {
-            FailedLogon?.Invoke(this, parsed);
+            var parsed = EventXmlParser.Parse(record.ToXml(), time, recordId);
+            if (parsed is null) return;
+
+            try
+            {
+                FailedLogon?.Invoke(this, parsed);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"Обработчик события 4625 завершился ошибкой: {ex.Message}");
+            }
+            return;
         }
-        catch (Exception ex)
+
+        if (eventId == 4624)
         {
-            _logger.Error($"Обработчик события 4625 завершился ошибкой: {ex.Message}");
+            var parsed = EventXmlParser.ParseSuccessful(record.ToXml(), time, recordId);
+            if (parsed is null) return;
+
+            try
+            {
+                LogonSucceeded?.Invoke(this, parsed);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"Обработчик события 4624 завершился ошибкой: {ex.Message}");
+            }
         }
     }
 

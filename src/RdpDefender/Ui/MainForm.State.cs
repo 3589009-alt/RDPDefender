@@ -182,6 +182,7 @@ public sealed partial class MainForm
 
         _blocksGrid.ResumeLayout();
         _btnUnblock.Enabled = _blocksGrid.SelectedRows.Count > 0;
+        _btnToSuccess.Enabled = _blocksGrid.SelectedRows.Count > 0;
         ShowSelectedBlockDetails();
         EnrichVisibleCountries(_blocksGrid);
     }

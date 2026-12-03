@@ -22,7 +22,7 @@ public sealed partial class MainForm
         _updateBusy = true;
         _btnUpdate.Enabled = false;
         _btnUpdate.Text = "Проверка…";
-        _svcUpdateStatus.Text = "Проверка GitHub Releases…";
+        _svcUpdateStatus.Text = "Проверка обновлений…";
 
         try
         {
@@ -35,7 +35,7 @@ public sealed partial class MainForm
             else
             {
                 _pendingUpdate = update;
-                _svcUpdateStatus.Text = $"Доступна версия {update.Version}.";
+                _svcUpdateStatus.Text = $"Доступна версия {update.Version} · {update.Channel}.";
                 _btnUpdate.Text = $"Установить {update.Version}";
 
                 var notes = string.IsNullOrWhiteSpace(update.Notes)
@@ -43,8 +43,9 @@ public sealed partial class MainForm
                     : "\n\n" + Truncate(update.Notes, 1200);
                 UiDialog.Info(this, "Доступно обновление",
                     $"Текущая версия: {UpdateService.CurrentVersion}\n" +
-                    $"Новая версия: {update.Version}\n\n" +
-                    "Будет скачан установщик с GitHub и проверен по SHA-256." + notes);
+                    $"Новая версия: {update.Version}\n" +
+                    $"Источник: {update.Channel}\n\n" +
+                    "Установщик будет проверен по SHA-256." + notes);
             }
         }
         catch (Exception ex)

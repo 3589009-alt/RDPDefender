@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 
 namespace RdpDefender.Infrastructure;
@@ -13,15 +14,18 @@ public sealed record UpdateInfo(
     string SetupUrl,
     string Sha256Url,
     string ReleaseUrl,
-    string Notes);
+    string Notes,
+    string Channel);
 
 /// <summary>
-/// Проверка и загрузка обновлений из GitHub Releases.
-/// Установщик проверяется по SHA-256 из SHA256SUMS.txt.
+/// Проверка и загрузка обновлений. Подписанная сборка обновляется с kmadmin.ru,
+/// неподписанная — из GitHub Releases. Установщик проверяется по SHA-256.
 /// </summary>
 public static class UpdateService
 {
     public const string ApiUrl = "https://api.github.com/repos/3589009-alt/RDPDefender/releases/latest";
+    public const string SiteManifestUrl = "https://kmadmin.ru/downloads/update.json";
+    public const string SiteSetupUrl = "https://kmadmin.ru/downloads/RDP-Defender-Setup-Web.exe";
     private static readonly HttpClient Client = CreateClient();
 
     public static Version CurrentVersion
@@ -33,7 +37,70 @@ public static class UpdateService
         }
     }
 
-    public static async Task<UpdateInfo?> CheckAsync(Version current, CancellationToken cancellationToken)
+    /// <summary>Есть ли у текущего exe Authenticode-подпись (не проверяя цепочку доверия).</summary>
+    public static bool IsCurrentBuildSigned()
+    {
+        try
+        {
+            using var certificate = X509Certificate.CreateFromSignedFile(GuardPaths.ExecutablePath);
+            return certificate is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static Task<UpdateInfo?> CheckAsync(Version current, CancellationToken cancellationToken)
+        => IsCurrentBuildSigned()
+            ? CheckSiteAsync(current, cancellationToken)
+            : CheckGitHubAsync(current, cancellationToken);
+
+    private static async Task<UpdateInfo?> CheckSiteAsync(Version current, CancellationToken cancellationToken)
+    {
+        using var response = await Client.GetAsync(SiteManifestUrl, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"kmadmin.ru вернул HTTP {(int)response.StatusCode}.");
+
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var json = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        var root = json.RootElement;
+        var versionText = root.TryGetProperty("version", out var versionElement)
+            ? versionElement.GetString() ?? ""
+            : "";
+        var version = ParseTag(versionText);
+        if (version is null || version <= current) return null;
+
+        var setupUrl = root.TryGetProperty("setupUrl", out var setupElement)
+            ? setupElement.GetString() ?? ""
+            : SiteSetupUrl;
+        var shaUrl = root.TryGetProperty("sha256Url", out var shaElement)
+            ? shaElement.GetString() ?? ""
+            : SiteSetupUrl + ".sha256";
+        var releaseUrl = root.TryGetProperty("releaseUrl", out var releaseElement)
+            ? releaseElement.GetString() ?? ""
+            : "https://kmadmin.ru/";
+        var notes = root.TryGetProperty("notes", out var notesElement)
+            ? notesElement.GetString() ?? ""
+            : "";
+
+        if (!IsTrustedSiteUrl(setupUrl) || !IsTrustedSiteUrl(shaUrl))
+            throw new InvalidOperationException("Манифест kmadmin.ru содержит недопустимый URL.");
+
+        return new UpdateInfo(
+            version,
+            "v" + version,
+            "RDP-Defender-Setup-Web.exe",
+            setupUrl,
+            shaUrl,
+            releaseUrl,
+            notes,
+            "kmadmin.ru");
+    }
+
+    private static async Task<UpdateInfo?> CheckGitHubAsync(Version current, CancellationToken cancellationToken)
     {
         using var response = await Client.GetAsync(ApiUrl, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -79,7 +146,14 @@ public static class UpdateService
         if (setupName is null || setupUrl is null || shaUrl is null)
             throw new InvalidOperationException("В релизе нет установщика или файла SHA256SUMS.txt.");
 
-        return new UpdateInfo(version, tag, setupName, setupUrl, shaUrl, page, notes);
+        return new UpdateInfo(version, tag, setupName, setupUrl, shaUrl, page, notes, "GitHub");
+    }
+
+    private static bool IsTrustedSiteUrl(string value)
+    {
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+               uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+               uri.Host.Equals("kmadmin.ru", StringComparison.OrdinalIgnoreCase);
     }
 
     public static async Task<string> DownloadAndVerifyAsync(
@@ -179,7 +253,6 @@ public static class UpdateService
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(
             "RDPDefender/" + GuardPaths.Version + " (+https://github.com/3589009-alt/RDPDefender)");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
 }

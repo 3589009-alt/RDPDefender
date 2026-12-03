@@ -49,6 +49,7 @@ public sealed partial class MainForm : Form
     private DarkGrid _blocksGrid = null!;
     private DarkGrid _attemptsGrid = null!;
     private DarkGrid _successGrid = null!;
+    private AccentButton _btnDeleteSuccess = null!;
     private DarkGrid _journalGrid = null!;
     private AttackerDetailsPanel _blocksDetails = null!;
     private AttackerDetailsPanel _attemptsDetails = null!;
@@ -685,7 +686,19 @@ public sealed partial class MainForm : Form
             Margin = new Padding(0, 10, 0, 0)
         };
 
+        _btnDeleteSuccess = new AccentButton
+        {
+            Text = "Удалить",
+            Kind = AccentKind.Ghost,
+            Width = 120,
+            Height = 34,
+            Margin = new Padding(0, 0, 16, 0),
+            Enabled = false
+        };
+        _btnDeleteSuccess.Click += DeleteSelectedSuccessful;
+
         left.Controls.Add(refresh);
+        left.Controls.Add(_btnDeleteSuccess);
         left.Controls.Add(_successInfo);
 
         var settings = new AccentButton
@@ -720,7 +733,11 @@ public sealed partial class MainForm : Form
         AddSuccessColumn("state", "ЗАЩИТА", 18);
         _successGrid.CellFormatting += SuccessGridOnCellFormatting;
         _successGrid.Scroll += (_, _) => EnrichVisibleCountries(_successGrid);
-        _successGrid.SelectionChanged += (_, _) => ShowSelectedSuccessDetails();
+        _successGrid.SelectionChanged += (_, _) =>
+        {
+            _btnDeleteSuccess.Enabled = _successGrid.SelectedRows.Count > 0;
+            ShowSelectedSuccessDetails();
+        };
         _successGrid.EmptyText = "Успешных RDP-подключений пока нет";
 
         gridHost.Controls.Add(_successGrid);

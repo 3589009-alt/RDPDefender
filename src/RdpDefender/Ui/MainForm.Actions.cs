@@ -98,6 +98,39 @@ public sealed partial class MainForm
                 "Возможно, IP находится в постоянном чёрном списке.");
     }
 
+    private async void DeleteSelectedSuccessful(object? sender, EventArgs e)
+    {
+        var selected = SelectedSuccessful();
+        if (selected.Count == 0)
+        {
+            UiDialog.Info(this, "Успешные", "Выберите адрес в таблице.");
+            return;
+        }
+
+        if (!UiDialog.Confirm(this, "Удалить из успешных",
+                $"Удалить {selected.Count} адрес(ов) из списка успешных?\n\n" +
+                "После удаления IP снова сможет быть заблокирован по обычным правилам."))
+            return;
+
+        var failures = 0;
+        foreach (var success in selected)
+        {
+            var ok = await SendCommandAsync(new ControlRequest
+            {
+                Cmd = "removesuccessful",
+                Ip = success.Ip
+            }, showError: false);
+
+            if (!ok) failures++;
+        }
+
+        await PollAsync();
+
+        if (failures > 0)
+            UiDialog.Error(this, "Успешные",
+                $"Не удалось удалить {failures} адрес(ов). Проверьте журнал.");
+    }
+
     private async void BlockIp(object? sender, EventArgs e)
     {
         using var dialog = new BlockIpDialog();

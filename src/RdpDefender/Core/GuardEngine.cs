@@ -400,6 +400,28 @@ public sealed class GuardEngine : IDisposable
         }
     }
 
+    public bool RemoveSuccessful(string ip)
+    {
+        lock (_sync)
+        {
+            if (!IpMatcher.TryParseAddress(ip, out var address) || address is null)
+                return false;
+
+            var normalized = IpMatcher.Normalize(address).ToString();
+            var successful = _state.SuccessfulLogons.FirstOrDefault(s =>
+                string.Equals(s.Ip, normalized, StringComparison.OrdinalIgnoreCase));
+            if (successful is null) return false;
+
+            _state.SuccessfulLogons.Remove(successful);
+            _lastSuccessAt.Remove(normalized);
+            _trustedRdp.Remove(normalized);
+            _stateDirty = true;
+            SaveStateLocked();
+            _logger.Info($"IP {normalized} удалён из списка успешных.", normalized);
+            return true;
+        }
+    }
+
     public void ClearHistory(string reason = "Очистка списков")
     {
         lock (_sync)

@@ -338,6 +338,7 @@ public sealed partial class MainForm
 
         _successInfo.Text = $"Защита успешных подключений: " +
             $"{(config.WhitelistSuccessfulLogins ? "включена" : "отключена")} · IP: {successes.Count}";
+        _btnDeleteSuccess.Enabled = _successGrid.SelectedRows.Count > 0;
         ShowSelectedSuccessDetails();
         EnrichVisibleCountries(_successGrid);
     }
@@ -801,6 +802,13 @@ public sealed partial class MainForm
             .Cast<DataGridViewRow>()
             .Select(row => row.Tag)
             .OfType<BlockedIpView>()
+            .ToList();
+
+    private List<SuccessfulLogonView> SelectedSuccessful() =>
+        _successGrid.SelectedRows
+            .Cast<DataGridViewRow>()
+            .Select(row => row.Tag)
+            .OfType<SuccessfulLogonView>()
             .ToList();
 
     private async Task<bool> SendCommandAsync(ControlRequest request, bool showError = true)

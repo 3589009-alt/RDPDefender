@@ -189,6 +189,16 @@ public sealed class ControlServer : IDisposable
                         : ControlResponse.Failure("IP в постоянном чёрном списке или имеет неверный формат.");
                 }
 
+                case "removesuccessful":
+                {
+                    if (string.IsNullOrWhiteSpace(request.Ip))
+                        return ControlResponse.Failure("Не указан IP-адрес.");
+                    var ok = _engine.RemoveSuccessful(request.Ip);
+                    return ok
+                        ? ControlResponse.Success(_engine.GetStatus(50))
+                        : ControlResponse.Failure("IP-адрес не найден в списке успешных.");
+                }
+
                 case "clearhistory":
                     _engine.ClearHistory(request.Reason ?? "Очистка списков");
                     return ControlResponse.Success(_engine.GetStatus(50));
